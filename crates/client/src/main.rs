@@ -20,6 +20,7 @@ mod char_select;
 mod chat_ui;
 mod combat_ui;
 mod config;
+mod data_dir;
 mod game_ui;
 mod hack_ui;
 mod house_ui;
@@ -99,7 +100,11 @@ impl Cli {
 
 fn main() {
     let cli = Cli::parse();
-    let config_path = cli.config.clone().unwrap_or_else(|| "config/client.toml".into());
+    if let Err(e) = data_dir::enter(cli.config.is_some()) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+    let config_path = cli.config.clone().unwrap_or_else(|| data_dir::CONFIG_FILE.into());
     let mut config: ClientConfig = shared::config::load_toml(&config_path).unwrap_or_else(|e| {
         eprintln!("invalid config: {e}");
         std::process::exit(1);

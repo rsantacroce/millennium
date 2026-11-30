@@ -317,6 +317,14 @@ The server enforces everything; the client is never trusted:
 Both files are optional. Every key has a default. Runtime data (certificates, known servers,
 hosted saves) goes in `saves/`, which is git-ignored.
 
+Started outside a source checkout (no `config/client.toml` in the current folder, and no
+`--config`), the client keeps `config/` and `saves/` in a per-user folder instead:
+- **macOS:** `~/Library/Application Support/Millennium`
+- **Windows:** `%APPDATA%\Millennium`
+- **Linux:** `$XDG_DATA_HOME/millennium`, or `~/.local/share/millennium`
+
+Set `MILLENNIUM_DATA_DIR` to use another folder. The server always uses the current folder.
+
 ## Project layout
 
 ```

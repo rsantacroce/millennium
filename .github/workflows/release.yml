@@ -1,0 +1,101 @@
+name: Release
+
+# Builds the desktop downloads. Pushing a tag like v0.1.0 also publishes them as a GitHub
+# Release, but only if every platform built. Pushing the `desktop-release` branch, or running it
+# by hand, just builds them (see the run's artifacts).
+on:
+  push:
+    tags: ["v*"]
+    branches: [desktop-release]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Cargo's default stripping made proc macros that macOS 27 refuses to load ("mis-aligned
+  # LINKEDIT string pool"), so it's off.
+  CARGO_PROFILE_RELEASE_STRIP: "false"
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-arm64, os: macos-latest, target: aarch64-apple-darwin }
+          - { name: macos-x64, os: macos-latest, target: x86_64-apple-darwin }
+          - { name: windows-x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          # The oldest supported Ubuntu, so the download also runs on newer distributions.
+          - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: System libraries (audio, input, windowing)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p client -p server
+      - name: Check that the server runs
+        run: target/${{ matrix.target }}/release/millennium-server --generate-key | grep -Eq '^[0-9a-f]{64}'
+      - name: Package
+        run: |
+          dir="millennium-${{ matrix.name }}"
+          bin="target/${{ matrix.target }}/release"
+          mkdir -p "$dir/server-config"
+          cp config/server.toml "$dir/server-config/"
+          cp README.md "$dir/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$bin/millennium-client.exe" "$bin/millennium-server.exe" "$dir/"
+            7z a "$dir.zip" "$dir"
+          else
+            cp "$bin/millennium-client" "$bin/millennium-server" "$dir/"
+            # Local symbols only: the programs are already built, so this can't break the build.
+            strip -x "$dir/millennium-client" "$dir/millennium-server"
+            # Stripping invalidates the ad-hoc signature that Apple Silicon requires.
+            if [ "$RUNNER_OS" = macOS ]; then codesign --force --sign - "$dir/millennium-client" "$dir/millennium-server"; fi
+            "$dir/millennium-server" --generate-key | grep -Eq '^[0-9a-f]{64}'
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+          ls -la "$dir" "$dir".*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: millennium-${{ matrix.name }}
+          path: |
+            millennium-${{ matrix.name }}.zip
+            millennium-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum millennium-* | tee SHA256SUMS.txt
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Millennium $GITHUB_REF_NAME" --generate-notes
